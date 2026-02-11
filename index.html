@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LPG IoT Dashboard</title>
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+<style>
+body {
+  font-family: 'Roboto Mono', monospace;
+  background: linear-gradient(135deg, #0f0f23 0%, #1a1a2e 100%);
+  color: #00ffff;
+  margin: 0;
+  padding: 20px;
+}
+.container { max-width: 1200px; margin: auto; }
+h1, h2 { text-align: center; }
+.controls { text-align: center; margin-bottom: 20px; }
+select {
+  background:#16213e;
+  color:#00ffff;
+  border:2px solid #00ffff;
+  padding:10px;
+  border-radius:8px;
+}
+.card {
+  background:#16213e;
+  border:2px solid #00ffff;
+  border-radius:10px;
+  padding:20px;
+  margin-top:20px;
+}
+.hidden { display:none; }
+#gas-value { font-size:2.5em; font-weight:bold; }
+.status-safe { color:#00ff88; }
+.status-alert { color:#ff4444; }
+.online { color:#00ff88; }
+.offline { color:#ff8800; }
+.loading { color:yellow; }
+.tabs { display:flex; justify-content:center; gap:10px; margin-bottom:20px; }
+.tab-button {
+  background:#16213e;
+  color:#00ffff;
+  border:2px solid #00ffff;
+  padding:10px 15px;
+  border-radius:8px;
+  cursor:pointer;
+}
+.tab-button.active {
+  background:#00ffff;
+  color:#000;
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+<h1><i class="fas fa-tachometer-alt"></i> LPG IoT Dashboard</h1>
+
+<div class="controls">
+<label>Select LPG Device (01-100): </label>
+<select id="device-select">
+<option value="">-- Choose Device --</option>
+</select>
+</div>
+
+<div id="dashboard" class="hidden">
+
+<div class="tabs">
+<button class="tab-button active" data-tab="current">Current</button>
+<button class="tab-button" data-tab="gauge">Gauge</button>
+<button class="tab-button" data-tab="history">History</button>
+</div>
+
+<div id="current-tab" class="card">
+<h2>Current Status</h2>
+<div>
+<span id="gas-value">--</span>
+<span id="status" class="status-safe">SAFE</span>
+<span id="online-indicator" class="loading">Connecting...</span>
+</div>
+</div>
+
+<div id="gauge-tab" class="card hidden">
+<canvas id="gauge-chart"></canvas>
+</div>
+
+<div id="history-tab" class="card hidden">
+<canvas id="history-chart"></canvas>
+</div>
+
+</div>
+</div>
+
+<script>
+const deviceSelect = document.getElementById("device-select");
+
+// Populate dropdown
+for (let i = 1; i <= 100; i++) {
+  const id = i.toString().padStart(2, '0');
+  const option = document.createElement("option");
+  option.value = id;
+  option.textContent = `LPG/${id}`;
+  deviceSelect.appendChild(option);
+}
+
+let selectedDevice = "";
+let deviceHistories = {};
+let historyChart, gaugeChart;
+
+// MQTT Connection
+const client = mqtt.connect("wss://test.mosquitto.org:8081/mqtt");
+
+client.on("connect", () => {
+  console.log("MQTT Connected");
+  client.subscribe("LPG/#");
+});
+
+client.on("message", (topic, message) => {
+  const deviceId = topic.split("/")[1];
+  if (!deviceId) return;
+
+  try {
+    const data = JSON.parse(message.toString());
+
+    if (!deviceHistories[deviceId]) deviceHistories[deviceId] = [];
+
+    deviceHistories[deviceId].push({
+      timestamp: Date.now(),
+      GasValue: data.GasValue,
+      Status: data.Status
+    });
+
+    if (selectedDevice === deviceId) {
+      updateUI(deviceId);
+    }
+
+  } catch (err) {
+    console.error("MQTT Parse Error", err);
+  }
+});
+
+function updateUI(deviceId) {
+  const history = deviceHistories[deviceId];
+  if (!history || history.length === 0) return;
+
+  const latest = history[history.length - 1];
+
+  document.getElementById("gas-value").textContent = latest.GasValue;
+  document.getElementById("status").textContent = latest.Status;
+
+  const isOnline = Date.now() - latest.timestamp < 10000;
+  const onlineEl = document.getElementById("online-indicator");
+  onlineEl.textContent = isOnline ? "Online" : "Offline";
+  onlineEl.className = isOnline ? "online" : "offline";
+
+  updateGauge(latest.GasValue);
+  updateHistory(deviceId);
+}
+
+// Gauge
+function updateGauge(value) {
+  const ctx = document.getElementById("gauge-chart").getContext("2d");
+
+  if (!gaugeChart) {
+    gaugeChart = new Chart(ctx, {
+      type: "doughnut",
+      data: {
+        labels: ["Gas", "Remaining"],
+        datasets: [{
+          data: [value, 1000 - value]
+        }]
+      }
+    });
+  } else {
+    gaugeChart.data.datasets[0].data = [value, 1000 - value];
+    gaugeChart.update();
+  }
+}
+
+// History Chart
+function updateHistory(deviceId) {
+  const ctx = document.getElementById("history-chart").getContext("2d");
+  const history = deviceHistories[deviceId].slice(-50);
+
+  const labels = history.map((_, i) => i + 1);
+  const values = history.map(d => d.GasValue);
+
+  if (!historyChart) {
+    historyChart = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels: labels,
+        datasets: [{
+          label: "Gas Value",
+          data: values
+        }]
+      }
+    });
+  } else {
+    historyChart.data.labels = labels;
+    historyChart.data.datasets[0].data = values;
+    historyChart.update();
+  }
+}
+
+// Tab switching
+document.querySelectorAll(".tab-button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+
+    const tab = btn.dataset.tab;
+    document.querySelectorAll(".card").forEach(c => c.classList.add("hidden"));
+    document.getElementById(`${tab}-tab`).classList.remove("hidden");
+  });
+});
+
+// Device select
+deviceSelect.addEventListener("change", (e) => {
+  selectedDevice = e.target.value;
+  if (selectedDevice) {
+    document.getElementById("dashboard").classList.remove("hidden");
+    updateUI(selectedDevice);
+  } else {
+    document.getElementById("dashboard").classList.add("hidden");
+  }
+});
+</script>
+
+</body>
+</html>
